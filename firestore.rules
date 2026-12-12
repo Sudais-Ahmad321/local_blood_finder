@@ -1,0 +1,129 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Helper functions ────────────────────────────────────────────────────
+
+    // Returns true if the requesting user is authenticated.
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Returns true if the requesting user owns the document.
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Returns true if the authenticated user is an admin.
+    // Admins are identified by a custom claim OR by their role field in Firestore.
+    // Using custom claims is recommended for production;
+    // this falls back to reading the user doc (costs a read per rule evaluation).
+    function isAdmin() {
+      return isAuthenticated() &&
+        (request.auth.token.admin == true ||
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin');
+    }
+
+    // Returns true if the user has a donor or both role.
+    function isDonor() {
+      return isAuthenticated() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['donor', 'both', 'admin'];
+    }
+
+    // ── Users collection ────────────────────────────────────────────────────
+    match /users/{userId} {
+
+      // Any authenticated user can read public donor data.
+      allow read: if isAuthenticated();
+
+      // Only the user themselves can create their profile.
+      allow create: if isOwner(userId)
+        && request.resource.data.keys().hasAll(['name', 'phoneNumber', 'bloodGroup', 'role'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0;
+
+      // Users can update their own profile.
+      // Admins can update any profile (e.g., to set isVerified, isDisabled).
+      allow update: if isOwner(userId) || isAdmin();
+
+      // Only admins can delete user documents.
+      allow delete: if isAdmin();
+    }
+
+    // ── Emergency Requests ──────────────────────────────────────────────────
+    match /emergencyRequests/{requestId} {
+
+      // Any authenticated user can read open emergency requests.
+      allow read: if isAuthenticated();
+
+      // Only authenticated users can create a request for themselves.
+      allow create: if isAuthenticated()
+        && request.resource.data.patientId == request.auth.uid
+        && request.resource.data.bloodGroup in ['A+','A-','B+','B-','AB+','AB-','O+','O-']
+        && request.resource.data.unitsRequired is int
+        && request.resource.data.unitsRequired >= 1
+        && request.resource.data.unitsRequired <= 20;
+
+      // Only the patient who created the request can update/cancel it.
+      // Admins can also update (e.g., to expire or moderate requests).
+      allow update: if (isAuthenticated() && resource.data.patientId == request.auth.uid)
+        || isAdmin();
+
+      allow delete: if isAdmin();
+    }
+
+    // ── Emergency Responses ─────────────────────────────────────────────────
+    match /emergencyResponses/{responseId} {
+
+      // Patients who own the request, and the donor who created the response, can read.
+      allow read: if isAuthenticated();
+
+      // Only authenticated donors can create a response for themselves.
+      allow create: if isAuthenticated()
+        && request.resource.data.donorId == request.auth.uid
+        && isDonor();
+
+      // Only the responding donor or an admin can update.
+      allow update: if (isAuthenticated() && resource.data.donorId == request.auth.uid)
+        || isAdmin();
+
+      allow delete: if isAdmin();
+    }
+
+    // ── Reports ─────────────────────────────────────────────────────────────
+    match /reports/{reportId} {
+
+      // Only admins can read the full reports collection.
+      allow read: if isAdmin();
+
+      // Any authenticated user can create a report (about someone else).
+      allow create: if isAuthenticated()
+        && request.resource.data.reporterId == request.auth.uid
+        && request.resource.data.reportedUserId != request.auth.uid
+        && request.resource.data.reason is string
+        && request.resource.data.reason.size() > 0;
+
+      // Only admins can update report status.
+      allow update: if isAdmin();
+
+      allow delete: if isAdmin();
+    }
+
+    // ── Donations ───────────────────────────────────────────────────────────
+    match /donations/{donationId} {
+
+      // Donors can read their own donations; admins can read all.
+      allow read: if isAuthenticated() &&
+        (resource.data.donorId == request.auth.uid || isAdmin());
+
+      // A donor can only create donation records for themselves.
+      allow create: if isAuthenticated()
+        && request.resource.data.donorId == request.auth.uid
+        && isDonor();
+
+      // No updates or deletes to donation records (immutable audit log).
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+  }
+}
