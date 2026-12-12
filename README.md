@@ -1,4 +1,4 @@
-# Local Blood Donor Finder
+# Local Blood Donor Finder App
 
 A Flutter mobile application that helps patients quickly find nearby blood donors during emergencies. Built as a BS Computer Science Final Year Project.
 
